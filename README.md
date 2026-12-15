@@ -137,8 +137,8 @@ Si el 1 y 2 fallan, es token/permisos. Si el 3 falla, falta el *Message Content 
 
 | Archivo | Responsabilidad |
 | --- | --- |
-| `bot.py` | `BotIA` (historial en memoria), comandos `/chat`, `/reset`, `/ping`, `/modelo`, listener de menciones, cooldown 3 s por usuario. |
-| `ai.py` | `AIClient`: `POST {AI_BASE_URL}/chat/completions` con `aiohttp`; reintenta ante 429 respetando `Retry-After`, usa `reasoning_content` si `content` viene vacío y traduce errores HTTP (`401`, `403`, `404`, `429`) a `AIError` con mensaje claro. |
+| `bot.py` | `BotIA` (historial en memoria), comandos `/chat`, `/reset`, `/ping`, `/modelo`, `/log` (solo `manage_guild`), listener de menciones, cooldown 3 s por usuario. |
+| `ai.py` | `AIClient`: `POST {AI_BASE_URL}/chat/completions` con `aiohttp`; rota por la lista de modelos de respaldo cuando el principal esta caido, reintenta ante 429 respetando `Retry-After`, usa `reasoning_content` si `content` viene vacío y traduce errores HTTP (`400`, `401`, `403`, `404`, `429`) a `AIError` con mensaje claro. |
 | `check.py` | Diagnóstico sin arrancar el bot: valida la key, lista modelos, comprueba que `AI_MODEL` exista, lanza un chat de prueba y (con `--discord`) verifica el token. `python check.py --discord`. |
 | `config.py` | Lee `.env` + variables de entorno, y `validar()` aborta si falta `DISCORD_TOKEN` o la key (salvo host local). |
 | `requirements.txt` | `discord.py`, `python-dotenv`, `aiohttp`. |
@@ -151,7 +151,12 @@ Comportamiento relevante:
   se pierde al reiniciar el proceso (normal y aceptable en Colab).
 - Respuestas largas se parten en trozos de 1900 caracteres.
 - Variables de entorno admitidas: `DISCORD_TOKEN`, `GUILD_ID`, `AI_API_KEY`, `AI_BASE_URL`,
-  `AI_MODEL`, `AI_SYSTEM_PROMPT`, `MAX_HISTORY`, `AI_MAX_TOKENS`, `AI_RETRIES`, `AI_TIMEOUT`.
+  `AI_MODEL`, `AI_MODEL_FALLBACK`, `AI_SYSTEM_PROMPT`, `MAX_HISTORY`, `AI_MAX_TOKENS`,
+  `AI_RETRIES`, `AI_TIMEOUT`.
+- Si el modelo principal devuelve `DEGRADED`, `404`, `503` o `429`, se prueba el siguiente de
+  `AI_MODEL_FALLBACK` y se recuerda el que funcionó.
+- Los errores que ve el usuario son genéricos; el detalle técnico queda en `bot.log` y se
+  consulta con `/log` (admins) o `!tail -n 50 bot.log`.
 
 ---
 

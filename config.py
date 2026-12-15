@@ -25,6 +25,14 @@ AI_TIMEOUT: int = int(os.getenv("AI_TIMEOUT", "60"))
 AI_MAX_TOKENS: int = int(os.getenv("AI_MAX_TOKENS", "800"))
 AI_RETRIES: int = int(os.getenv("AI_RETRIES", "1"))
 
+# Modelos de respaldo, separados por coma. Si el principal esta caido
+# (DEGRADED, 404, 503, 429...) se prueba el siguiente de la lista.
+AI_MODEL_FALLBACK: list[str] = [
+    m.strip()
+    for m in os.getenv("AI_MODEL_FALLBACK", "").split(",")
+    if m.strip()
+]
+
 
 def validar() -> None:
     """Lanza un error claro si falta algo imprescindible."""

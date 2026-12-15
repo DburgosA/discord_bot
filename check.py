@@ -44,6 +44,7 @@ async def comprobar_ia() -> bool:
     print("\n== Configuracion ==")
     print(f"  AI_BASE_URL   {config.AI_BASE_URL}")
     print(f"  AI_MODEL      {config.AI_MODEL}")
+    print(f"  AI_RESPALDOS  {', '.join(config.AI_MODEL_FALLBACK) or 'ninguno'}")
     estado("AI_API_KEY", config.AI_API_KEY)
     estado("DISCORD_TOKEN", config.DISCORD_TOKEN)
     print(f"  MAX_HISTORY   {config.MAX_HISTORY}")
@@ -57,6 +58,7 @@ async def comprobar_ia() -> bool:
         timeout=config.AI_TIMEOUT,
         max_tokens=config.AI_MAX_TOKENS,
         retries=config.AI_RETRIES,
+        modelos_respaldo=config.AI_MODEL_FALLBACK,
     )
 
     try:
@@ -89,6 +91,8 @@ async def comprobar_ia() -> bool:
         )
         ms = (time.perf_counter() - inicio) * 1000
         ok(f"respuesta en {ms:.0f} ms: {respuesta[:160]!r}")
+        if cliente.modelo_activo != config.AI_MODEL:
+            aviso(f"respondio el respaldo '{cliente.modelo_activo}', no el principal")
         return True
 
     except AIError as exc:

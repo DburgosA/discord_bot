@@ -5,6 +5,7 @@ Comandos:
     /reset            -> borra tu historial de conversacion
     /ping             -> latencia del bot
     /modelo           -> muestra el modelo configurado
+    /log              -> ultimas lineas del log (solo admins)
 
 Tambien responde cuando lo mencionas en un canal.
 """
@@ -12,6 +13,7 @@ Tambien responde cuando lo mencionas en un canal.
 from __future__ import annotations
 
 import logging
+from pathlib import Path
 
 import discord
 from discord import app_commands
@@ -28,6 +30,13 @@ logging.basicConfig(
 log = logging.getLogger("bot")
 
 LIMITE_MENSAJE = 1900  # Discord corta en 2000 caracteres
+
+# Lo que ve el usuario. El detalle tecnico va solo al log.
+MENSAJE_ERROR = (
+    "No pude responder ahora mismo. El servicio de IA esta fallando; "
+    "intenta de nuevo en unos segundos."
+)
+LINEAS_LOG = 25
 
 
 def dividir_texto(texto: str, limite: int = LIMITE_MENSAJE) -> list[str]:
@@ -59,6 +68,7 @@ class BotIA(commands.Bot):
             timeout=config.AI_TIMEOUT,
             max_tokens=config.AI_MAX_TOKENS,
             retries=config.AI_RETRIES,
+            modelos_respaldo=config.AI_MODEL_FALLBACK,
         )
         # (guild_id, user_id) -> historial de mensajes
         self.historiales: dict[tuple[int, int], list[dict[str, str]]] = {}
@@ -111,6 +121,8 @@ class BotIA(commands.Bot):
     async def on_ready(self) -> None:
         log.info("Conectado como %s (id %s)", self.user, getattr(self.user, "id", "?"))
         log.info("Modelo de IA: %s en %s", config.AI_MODEL, config.AI_BASE_URL)
+        if config.AI_MODEL_FALLBACK:
+            log.info("Respaldos: %s", ", ".join(config.AI_MODEL_FALLBACK))
 
 
 bot = BotIA()
@@ -129,7 +141,7 @@ async def chat(interaction: discord.Interaction, pregunta: str) -> None:
         respuesta = await bot.preguntar(bot.clave(interaction), pregunta)
     except AIError as exc:
         log.warning("Error de IA: %s", exc)
-        await interaction.followup.send(f"No pude responder: {exc}")
+        await interaction.followup.send(MENSAJE_ERROR)
         return
 
     partes = dividir_texto(respuesta)
@@ -156,9 +168,37 @@ async def ping(interaction: discord.Interaction) -> None:
 
 @bot.tree.command(name="modelo", description="Muestra el modelo de IA en uso")
 async def modelo(interaction: discord.Interaction) -> None:
+    respaldos = ", ".join(config.AI_MODEL_FALLBACK) or "ninguno"
     await interaction.response.send_message(
-        f"Modelo: `{config.AI_MODEL}`\nProveedor: `{config.AI_BASE_URL}`", ephemeral=True
+        f"Modelo: `{config.AI_MODEL}`\n"
+        f"Respaldos: `{respaldos}`\n"
+        f"Proveedor: `{config.AI_BASE_URL}`",
+        ephemeral=True,
     )
+
+
+@bot.tree.command(name="log", description="Ultimas lineas del log del bot (solo admins)")
+@app_commands.checks.has_permissions(manage_guild=True)
+async def ver_log(interaction: discord.Interaction) -> None:
+    ruta = Path("bot.log")
+    if not ruta.exists():
+        await interaction.response.send_message(
+            "No encuentro `bot.log` en el directorio del bot.", ephemeral=True
+        )
+        return
+
+    try:
+        lineas = ruta.read_text(encoding="utf-8", errors="replace").splitlines()
+    except OSError as exc:
+        await interaction.response.send_message(
+            f"No pude leer el log: {exc}", ephemeral=True
+        )
+        return
+
+    recorte = "\n".join(lineas[-LINEAS_LOG:]) or "(log vacio)"
+    if len(recorte) > LIMITE_MENSAJE - 10:
+        recorte = recorte[-(LIMITE_MENSAJE - 10):]
+    await interaction.response.send_message(f"```\n{recorte}\n```", ephemeral=True)
 
 
 @bot.tree.error
@@ -166,6 +206,12 @@ async def on_tree_error(interaction: discord.Interaction, error: app_commands.Ap
     if isinstance(error, app_commands.CommandOnCooldown):
         await interaction.response.send_message(
             f"Espera {error.retry_after:.1f} s antes de volver a usar el comando.", ephemeral=True
+        )
+        return
+
+    if isinstance(error, app_commands.MissingPermissions):
+        await interaction.response.send_message(
+            "Necesitas el permiso de administrar el servidor para eso.", ephemeral=True
         )
         return
 
@@ -203,7 +249,7 @@ async def on_message(message: discord.Message) -> None:
             respuesta = await bot.preguntar(clave, pregunta)
         except AIError as exc:
             log.warning("Error de IA: %s", exc)
-            await message.reply(f"No pude responder: {exc}")
+            await message.reply(MENSAJE_ERROR, mention_author=False)
             return
 
     partes = dividir_texto(respuesta)

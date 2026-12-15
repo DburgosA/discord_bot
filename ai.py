@@ -1,21 +1,38 @@
-"""Cliente minimo para cualquier API compatible con OpenAI (chat/completions)."""
+"""Cliente minimo para cualquier API compatible con OpenAI (chat/completions).
+
+Soporta una lista de modelos de respaldo: si el principal esta caido
+(DEGRADED, no existe, cuota agotada...), prueba con el siguiente.
+"""
 
 from __future__ import annotations
 
 import asyncio
+import logging
 from typing import Any
 
 import aiohttp
+
+log = logging.getLogger("ai")
+
+# Marcadores que NVIDIA (y otros) devuelven cuando la instancia del modelo no sirve.
+MARCADORES_CAIDA = (
+    "degraded",
+    "cannot be invoked",
+    "temporarily",
+    "overloaded",
+    "unavailable",
+    "no instances",
+)
 
 
 class AIError(Exception):
     """Error controlado al hablar con el proveedor de IA."""
 
 
-class _Reintentable(AIError):
-    """Error temporal (429) que merece un reintento con espera."""
+class _Fallo(AIError):
+    """Fallo que permite reintentar o probar otro modelo."""
 
-    def __init__(self, mensaje: str, espera: float) -> None:
+    def __init__(self, mensaje: str, espera: float = 0.0) -> None:
         super().__init__(mensaje)
         self.espera = espera
 
@@ -30,19 +47,36 @@ class AIClient:
         timeout: int = 60,
         max_tokens: int = 800,
         retries: int = 1,
+        modelos_respaldo: list[str] | None = None,
     ) -> None:
         self.api_key = api_key
         self.base_url = base_url.rstrip("/")
         self.model = model
+        self.modelos_respaldo = [m for m in (modelos_respaldo or []) if m]
         self.system_prompt = system_prompt
         self.timeout = timeout
         self.max_tokens = max_tokens
         self.retries = max(0, retries)
+        self._ultimo_bueno: str | None = None
         self._session: aiohttp.ClientSession | None = None
 
     # ------------------------------------------------------------------ #
-    # Infraestructura HTTP
+    # Infraestructura
     # ------------------------------------------------------------------ #
+    @property
+    def modelos(self) -> list[str]:
+        """Modelo principal + respaldos, con el ultimo que funciono primero."""
+        todos = [self.model, *self.modelos_respaldo]
+        if self._ultimo_bueno and self._ultimo_bueno in todos:
+            todos.remove(self._ultimo_bueno)
+            todos.insert(0, self._ultimo_bueno)
+        return list(dict.fromkeys(todos))
+
+    @property
+    def modelo_activo(self) -> str:
+        """Modelo que respondio por ultima vez (o el principal si aun no hubo suerte)."""
+        return self._ultimo_bueno or self.model
+
     async def _session_activa(self) -> aiohttp.ClientSession:
         if self._session is None or self._session.closed:
             self._session = aiohttp.ClientSession(
@@ -64,20 +98,28 @@ class AIClient:
     # Chat
     # ------------------------------------------------------------------ #
     async def chat(self, messages: list[dict[str, str]]) -> str:
-        """Envia el historial y devuelve la respuesta del modelo."""
-        for intento in range(self.retries + 1):
-            try:
-                return await self._chat_una_vez(messages)
-            except _Reintentable as exc:
-                if intento >= self.retries:
-                    raise AIError(str(exc)) from exc
-                await asyncio.sleep(exc.espera)
+        fallos: list[str] = []
 
-        raise AIError("No pude obtener respuesta del proveedor de IA.")
+        for modelo in self.modelos:
+            for intento in range(self.retries + 1):
+                try:
+                    texto = await self._chat_una_vez(modelo, messages)
+                    self._ultimo_bueno = modelo
+                    return texto
+                except _Fallo as exc:
+                    fallos.append(f"{modelo}: {exc}")
+                    if exc.espera and intento < self.retries:
+                        await asyncio.sleep(exc.espera)
+                        continue
+                    log.warning("Modelo %s no disponible: %s", modelo, exc)
+                    break
 
-    async def _chat_una_vez(self, messages: list[dict[str, str]]) -> str:
+        detalle = " | ".join(fallos[-4:]) if fallos else "sin detalle"
+        raise AIError(f"Ningun modelo respondio. {detalle}")
+
+    async def _chat_una_vez(self, modelo: str, messages: list[dict[str, str]]) -> str:
         payload = {
-            "model": self.model,
+            "model": modelo,
             "messages": [{"role": "system", "content": self.system_prompt}, *messages],
             "temperature": 0.7,
             "max_tokens": self.max_tokens,
@@ -92,25 +134,18 @@ class AIClient:
             ) as resp:
                 data = await resp.json(content_type=None)
 
-                if resp.status == 429:
-                    espera = self._espera_reintento(resp.headers)
-                    raise _Reintentable(
-                        self._detalle_error(resp.status, resp.reason, data)
-                        + f" Reintento en {espera:.0f} s.",
-                        espera,
-                    )
+                if resp.status == 200:
+                    return self._extraer_texto(data)
 
-                if resp.status != 200:
-                    raise AIError(self._detalle_error(resp.status, resp.reason, data))
-
-                return self._extraer_texto(data)
+                detalle = self._detalle_error(resp.status, resp.reason, data)
+                raise self._clasificar(resp.status, resp.reason, data, detalle, resp.headers)
 
         except asyncio.TimeoutError as exc:
-            raise AIError(
-                f"El proveedor de IA tardo mas de {self.timeout} s en responder."
+            raise _Fallo(
+                f"el proveedor tardo mas de {self.timeout} s", espera=1.0
             ) from exc
         except aiohttp.ClientError as exc:
-            raise AIError(f"No pude conectar con el proveedor de IA: {exc}") from exc
+            raise _Fallo(f"fallo de conexion: {exc}", espera=1.0) from exc
 
     # ------------------------------------------------------------------ #
     # Utilidades
@@ -130,6 +165,28 @@ class AIClient:
             raise AIError("El listado de modelos tardo demasiado.") from exc
         except aiohttp.ClientError as exc:
             raise AIError(f"No pude conectar con el proveedor de IA: {exc}") from exc
+
+    @staticmethod
+    def _clasificar(
+        status: int,
+        reason: str | None,
+        data: Any,
+        detalle: str,
+        headers: Any,
+    ) -> AIError:
+        """Decide si el error permite reintentar / cambiar de modelo."""
+        texto = str(data).lower() + " " + detalle.lower()
+
+        if status == 429:
+            return _Fallo(detalle, espera=AIClient._espera_reintento(headers))
+
+        if status == 503 or any(m in texto for m in MARCADORES_CAIDA):
+            return _Fallo(detalle, espera=2.0)
+
+        if status in (403, 404):
+            return _Fallo(detalle)
+
+        return AIError(detalle)
 
     @staticmethod
     def _extraer_texto(data: Any) -> str:
@@ -180,19 +237,17 @@ class AIClient:
             if not detalle:
                 detalle = str(data)
 
-        base = f"El proveedor de IA respondio {status} {reason or ''}".strip()
-        if status == 400:
-            base += " (peticion rechazada: modelo o parametros no validos)"
-        elif status == 401:
-            base += " (revisa AI_API_KEY)"
-        elif status == 403:
-            base += " (la key no tiene permiso para ese modelo)"
-        elif status == 404:
-            base += f" (modelo '{detalle or 'desconocido'}' no existe; usa check.py para listar los disponibles)"
-        elif status == 429:
-            base += " (sin cuota o demasiadas peticiones)"
-        elif status == 422:
-            base += " (parametros rechazados por el proveedor)"
+        base = f"el proveedor respondio {status} {reason or ''}".strip()
+        pistas = {
+            400: "peticion rechazada",
+            401: "revisa AI_API_KEY",
+            403: "la key no tiene permiso para ese modelo",
+            404: "el modelo no existe",
+            422: "parametros rechazados",
+            429: "sin cuota o demasiadas peticiones",
+        }
+        if status in pistas:
+            base += f" ({pistas[status]})"
 
         detalle = detalle.strip().replace("\n", " ")[:300]
         return f"{base}: {detalle}" if detalle else base
