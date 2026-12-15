@@ -87,14 +87,17 @@ async def comprobar_ia() -> bool:
                 ok(f"'{config.AI_MODEL}' existe")
             else:
                 fallo(f"'{config.AI_MODEL}' NO esta en la lista")
-                parecidos = [
-                    m
-                    for m in modelos
-                    if any(p in m.lower() for p in ("nemotron", "llama", "qwen", "deepseek", "gpt"))
-                ] or modelos
-                print("           candidatos:")
-                for modelo in parecidos[:15]:
+                sufijo = config.AI_MODEL.split("/", 1)[-1]
+                sugerencias = [m for m in modelos if m.endswith(sufijo)]
+                if sugerencias:
+                    print("           quisiste decir:")
+                    for modelo in sugerencias[:5]:
+                        print(f"             - {modelo}")
+                print("           IDs disponibles:")
+                for modelo in modelos[:40]:
                     print(f"             - {modelo}")
+                if len(modelos) > 40:
+                    print(f"             ... y {len(modelos) - 40} mas")
 
         print("\n== Peticion de chat ==")
         inicio = time.perf_counter()
