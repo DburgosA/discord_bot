@@ -52,6 +52,13 @@ async def comprobar_ia() -> bool:
 
     from_personalidad = config.cargar_personalidad() != config.AI_SYSTEM_PROMPT
     print(f"  PERSONALIDAD  {'personalidad.txt' if from_personalidad else 'AI_SYSTEM_PROMPT'}")
+    modo = config.AI_REASONING_EFFORT or "default"
+    pensamiento = (
+        "on" if config.AI_THINKING is True else "off" if config.AI_THINKING is False else "default"
+    )
+    print(f"  RAZONAMIENTO {modo} | thinking: {pensamiento}")
+    if config.AI_REASONING_EFFORT and config.AI_MAX_TOKENS < 1024:
+        aviso("AI_MAX_TOKENS bajo para un modelo con razonamiento: usa 2048 o mas")
 
     cliente = AIClient(
         api_key=config.AI_API_KEY,
@@ -62,6 +69,8 @@ async def comprobar_ia() -> bool:
         max_tokens=config.AI_MAX_TOKENS,
         retries=config.AI_RETRIES,
         modelos_respaldo=config.AI_MODEL_FALLBACK,
+        reasoning_effort=config.AI_REASONING_EFFORT,
+        thinking=config.AI_THINKING,
     )
 
     try:

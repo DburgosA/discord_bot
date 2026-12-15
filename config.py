@@ -34,6 +34,15 @@ AI_MODEL_FALLBACK: list[str] = [
     if m.strip()
 ]
 
+# Control de razonamiento para modelos "thinking" (GLM, DeepSeek, Qwen...).
+# AI_REASONING_EFFORT: low | high | max (vacio = lo que decida el proveedor).
+# AI_THINKING: off | on (vacio = no se envia nada).
+# Ojo: GLM-5.3 / 5.3-Flash / 5.4 no permiten apagar el razonamiento; usa low.
+AI_REASONING_EFFORT: str = os.getenv("AI_REASONING_EFFORT", "").strip().lower()
+AI_THINKING: bool | None = {"on": True, "off": False}.get(
+    os.getenv("AI_THINKING", "").strip().lower()
+)
+
 # Personalidad: se lee de este archivo si existe; si no, de AI_SYSTEM_PROMPT.
 PERSONALIDAD_PATH: Path = Path(os.getenv("PERSONALIDAD_PATH", "personalidad.txt"))
 

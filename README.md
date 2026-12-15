@@ -95,6 +95,32 @@ print({k: ("ok" if os.getenv(k) else "-") for k in CLAVES})
 `AI_BASE_URL` ya trae `https://integrate.api.nvidia.com/v1` por defecto. Solo hace falta
 definirlo si se usa otro proveedor.
 
+### Modelos con razonamiento (GLM, DeepSeek, Qwen)
+
+Dos variables controlan el razonamiento:
+
+| Variable | Valores | Efecto |
+| --- | --- | --- |
+| `AI_REASONING_EFFORT` | `low`, `high`, `max` | Profundidad del razonamiento. `low` = lo mínimo. |
+| `AI_THINKING` | `off`, `on` | Apaga/enciende el modo thinking (solo modelos que lo permiten). |
+
+Aviso importante sobre **GLM-5.3 / 5.3-Flash / 5.4**: el razonamiento **no se puede apagar**.
+NVIDIA y Z.ai coinciden: `enable_thinking: false` se ignora y `thinking.type: disabled`
+devuelve error. Lo más cerca de "apagado" es `AI_REASONING_EFFORT=low`, y aun así gasta tokens
+razonando. Como esos tokens cuentan en `max_tokens`, con GLM-5.3-Flash conviene:
+
+```
+AI_MODEL=z-ai/glm-5.3-flash
+AI_REASONING_EFFORT=low
+AI_MAX_TOKENS=2048
+```
+
+Si de verdad necesitas razonamiento desactivado, usa **GLM-5.2** con `AI_THINKING=off`,
+que sí lo soporta.
+
+El ID correcto lleva puntos: `z-ai/glm-5.3-flash`, no `glm-5-3-flash`. `check.py` lista los
+IDs reales del proveedor.
+
 ### Celda 3 — personalidad
 
 ```python
@@ -264,8 +290,9 @@ Comportamiento relevante:
   proceso (no a un runtime de Colab reciclado).
 - Respuestas largas se parten en trozos de 1900 caracteres.
 - Variables de entorno admitidas: `DISCORD_TOKEN`, `GUILD_ID`, `AI_API_KEY`, `AI_BASE_URL`,
-  `AI_MODEL`, `AI_MODEL_FALLBACK`, `AI_SYSTEM_PROMPT`, `PERSONALIDAD_PATH`, `MAX_HISTORY`,
-  `AI_MAX_TOKENS`, `AI_RETRIES`, `AI_TIMEOUT`, `MEMORIA_PATH`, `MEMORIA_AUTO`.
+  `AI_MODEL`, `AI_MODEL_FALLBACK`, `AI_REASONING_EFFORT`, `AI_THINKING`, `AI_SYSTEM_PROMPT`,
+  `PERSONALIDAD_PATH`, `MAX_HISTORY`, `AI_MAX_TOKENS`, `AI_RETRIES`, `AI_TIMEOUT`,
+  `MEMORIA_PATH`, `MEMORIA_AUTO`.
 - Si el modelo principal devuelve `DEGRADED`, `404`, `503` o `429`, se prueba el siguiente de
   `AI_MODEL_FALLBACK` y se recuerda el que funcionó.
 - Los errores que ve el usuario son genéricos; el detalle técnico queda en `bot.log` y se
@@ -287,6 +314,9 @@ Comportamiento relevante:
 | `404 model not found` | `AI_MODEL` descontinuado. `python check.py` lista los IDs vivos. |
 | Varias respuestas por cada mensaje | Hay procesos del bot duplicados (misma sesión u otra pestaña). Rota el token en el portal, actualiza el secret y arranca una sola instancia. |
 | Respuesta vacía / `El modelo no devolvio texto` | El modelo usa modo razonamiento. Usa uno sin thinking (p. ej. un Lightning/Flash). |
+| GLM-5.3-Flash responde vacío o cortado | El razonamiento consumió `max_tokens`. Sube `AI_MAX_TOKENS=2048` y pon `AI_REASONING_EFFORT=low`. |
+| `400 ... thinking` / `... enable_thinking` | Ese GLM no permite apagar el razonamiento. Usa `AI_REASONING_EFFORT=low` o cambia a GLM-5.2 con `AI_THINKING=off`. |
+| `404 model not found` con GLM | El ID correcto usa puntos: `z-ai/glm-5.3-flash`. |
 | `No pude conectar con el proveedor de IA` | `AI_BASE_URL` incorrecta o sin salida a internet. NVIDIA: `https://integrate.api.nvidia.com/v1`. |
 | `RuntimeError: asyncio.run() cannot be called from a running event loop` | Intentaste importar `bot.py` en una celda. Ejecútalo con `!python bot.py`. |
 | El proceso muere solo | Sesión de Colab reciclada por inactividad (~90 min) o límite de ~12 h. Es esperado: relanza la celda 5. |

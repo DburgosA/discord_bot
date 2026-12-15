@@ -48,6 +48,8 @@ class AIClient:
         max_tokens: int = 800,
         retries: int = 1,
         modelos_respaldo: list[str] | None = None,
+        reasoning_effort: str = "",
+        thinking: bool | None = None,
     ) -> None:
         self.api_key = api_key
         self.base_url = base_url.rstrip("/")
@@ -57,6 +59,8 @@ class AIClient:
         self.timeout = timeout
         self.max_tokens = max_tokens
         self.retries = max(0, retries)
+        self.reasoning_effort = reasoning_effort.strip().lower()
+        self.thinking = thinking
         self._ultimo_bueno: str | None = None
         self._session: aiohttp.ClientSession | None = None
 
@@ -129,27 +133,45 @@ class AIClient:
     async def _chat_una_vez(
         self, modelo: str, messages: list[dict[str, str]], system_prompt: str
     ) -> str:
-        payload = {
+        payload: dict[str, Any] = {
             "model": modelo,
             "messages": [{"role": "system", "content": system_prompt}, *messages],
             "temperature": 0.7,
             "max_tokens": self.max_tokens,
         }
+        opcionales: list[str] = []
+
+        if self.reasoning_effort:
+            payload["reasoning_effort"] = self.reasoning_effort
+            opcionales.append("reasoning_effort")
+        if self.thinking is not None:
+            payload["chat_template_kwargs"] = {"enable_thinking": self.thinking}
+            opcionales.append("chat_template_kwargs")
 
         session = await self._session_activa()
         try:
-            async with session.post(
-                f"{self.base_url}/chat/completions",
-                json=payload,
-                headers=self._cabeceras(),
-            ) as resp:
-                data = await resp.json(content_type=None)
+            status, reason, data, headers = await self._post(session, payload)
 
-                if resp.status == 200:
-                    return self._extraer_texto(data)
+            # Si el proveedor no acepta los controles de razonamiento, se quitan
+            # y se reintenta una vez; asi el mismo cliente sirve para cualquier modelo.
+            if status == 400 and opcionales:
+                texto = str(data).lower()
+                if any(clave in texto for clave in (*opcionales, "thinking", "reasoning")):
+                    log.info(
+                        "El proveedor no acepta %s; lo desactivo para este cliente",
+                        ", ".join(opcionales),
+                    )
+                    for clave in opcionales:
+                        payload.pop(clave, None)
+                    self.reasoning_effort = ""
+                    self.thinking = None
+                    status, reason, data, headers = await self._post(session, payload)
 
-                detalle = self._detalle_error(resp.status, resp.reason, data)
-                raise self._clasificar(resp.status, resp.reason, data, detalle, resp.headers)
+            if status == 200:
+                return self._extraer_texto(data)
+
+            detalle = self._detalle_error(status, reason, data)
+            raise self._clasificar(status, reason, data, detalle, headers)
 
         except asyncio.TimeoutError as exc:
             raise _Fallo(
@@ -157,6 +179,20 @@ class AIClient:
             ) from exc
         except aiohttp.ClientError as exc:
             raise _Fallo(f"fallo de conexion: {exc}", espera=1.0) from exc
+
+    async def _post(
+        self, session: aiohttp.ClientSession, payload: dict[str, Any]
+    ) -> tuple[int, str | None, Any, dict[str, str]]:
+        async with session.post(
+            f"{self.base_url}/chat/completions",
+            json=payload,
+            headers=self._cabeceras(),
+        ) as resp:
+            try:
+                data = await resp.json(content_type=None)
+            except ValueError:
+                data = {"detail": (await resp.text())[:300]}
+            return resp.status, resp.reason, data, dict(resp.headers)
 
     # ------------------------------------------------------------------ #
     # Utilidades
@@ -202,7 +238,8 @@ class AIClient:
     @staticmethod
     def _extraer_texto(data: Any) -> str:
         try:
-            mensaje = data["choices"][0]["message"]
+            eleccion = data["choices"][0]
+            mensaje = eleccion["message"]
         except (KeyError, IndexError, TypeError) as exc:
             raise AIError(f"Respuesta inesperada del proveedor: {data}") from exc
 
@@ -211,9 +248,17 @@ class AIClient:
             return contenido
 
         # Modelos con modo "thinking" a veces ponen todo en reasoning_content.
-        razonamiento = (mensaje.get("reasoning_content") or "").strip()
-        if razonamiento:
+        razonamiento = (
+            mensaje.get("reasoning_content") or mensaje.get("reasoning") or ""
+        ).strip()
+        if razonamiento and eleccion.get("finish_reason") != "length":
             return razonamiento
+
+        if eleccion.get("finish_reason") == "length":
+            raise _Fallo(
+                "el modelo gasto todo el presupuesto en razonar: sube AI_MAX_TOKENS "
+                "(2048 o mas) o baja AI_REASONING_EFFORT"
+            )
 
         return (
             "El modelo no devolvio texto. Suele pasar con modelos que activan "

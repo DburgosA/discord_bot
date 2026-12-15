@@ -77,17 +77,22 @@ class BotIA(commands.Bot):
             max_tokens=config.AI_MAX_TOKENS,
             retries=config.AI_RETRIES,
             modelos_respaldo=config.AI_MODEL_FALLBACK,
+            reasoning_effort=config.AI_REASONING_EFFORT,
+            thinking=config.AI_THINKING,
         )
-        # Cliente aparte para extraer datos: respuestas cortas y sin reintentos.
+        # Cliente aparte para extraer datos: respuestas cortas, sin reintentos y
+        # con razonamiento minimo (si no, se gasta el cupo antes de escribir JSON).
         self.extractor = AIClient(
             api_key=config.AI_API_KEY,
             base_url=config.AI_BASE_URL,
             model=config.AI_MODEL,
             system_prompt="",
             timeout=config.AI_TIMEOUT,
-            max_tokens=250,
+            max_tokens=600,
             retries=0,
             modelos_respaldo=config.AI_MODEL_FALLBACK,
+            reasoning_effort=config.AI_REASONING_EFFORT or "low",
+            thinking=config.AI_THINKING,
         )
         self.memoria = Memoria(max_historial=config.MAX_HISTORY)
         self._tareas: set[asyncio.Task] = set()
