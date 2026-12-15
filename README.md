@@ -177,8 +177,9 @@ O doble clic en `start.bat`. Proveedores habituales:
 
 | Proveedor | `AI_BASE_URL` | `AI_MODEL` |
 | --- | --- | --- |
+| Gemini (gratis) | `https://generativelanguage.googleapis.com/v1beta/openai` | `gemini-3.8-flash` |
+| Groq (gratis) | `https://api.groq.com/openai/v1` | `openai/gpt-oss-120b` |
 | OpenAI | `https://api.openai.com/v1` | `gpt-4o-mini` |
-| Groq | `https://api.groq.com/openai/v1` | `llama-3.3-70b-versatile` |
 | OpenRouter | `https://openrouter.ai/api/v1` | `openai/gpt-4o-mini` |
 | DeepSeek | `https://api.deepseek.com/v1` | `deepseek-chat` |
 | Ollama local | `http://localhost:11434/v1` | `llama3.2` |
