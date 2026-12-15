@@ -128,17 +128,69 @@ El agente no puede hablar por Discord. Pide al usuario que, en el servidor:
 3. Mencione al bot: `@MiBot explícame qué es un decorador` → respuesta en el canal.
 4. Use `/reset` → confirma que borró el historial.
 5. Use `/modelo` → muestra modelo y proveedor.
+6. Use `/recordar dato:me llamo Daniel` y luego `/memoria` → el dato aparece guardado.
+7. Use `/personalidad` (admin) con un prompt corto → el tono cambia en los siguientes mensajes.
 
 Si el 1 y 2 fallan, es token/permisos. Si el 3 falla, falta el *Message Content Intent*.
 
 ---
 
-## 5. Mapa del código
+## 5. Personalidad y memoria
+
+### Personalidad
+
+Hay dos niveles, del más general al más específico:
+
+1. **Global** (`AI_SYSTEM_PROMPT` en `.env` o en Secrets): define el tono por defecto.
+2. **Por servidor** (`/personalidad` + texto, solo admins): sobrescribe la global en ese guild.
+   `/personalidad` sin texto borra el override.
+
+Ejemplos de prompt que funcionan bien:
+
+```
+Eres el asistente del servidor. Habla en espanol neutro, con humor seco y sin emojis.
+Respuestas de una o dos frases. Si no sabes algo, dilo sin inventar.
+```
+
+```
+Eres un gato llamado Michi que vive en el servidor. Responde en tercera persona,
+con pereza y algun "miau" ocasional, pero da informacion correcta.
+```
+
+```
+Eres un profesor tecnico. Explica paso a paso, con ejemplos cortos de codigo,
+y termina siempre con una pregunta de comprobacion.
+```
+
+Consejos: di el idioma, el largo máximo y el tono. Evita prompts de 50 líneas: gastan
+contexto en cada mensaje y el modelo los diluye.
+
+### Memoria
+
+| Tipo | Qué guarda | Dónde vive | Comando |
+| --- | --- | --- | --- |
+| Contexto | Últimos `MAX_HISTORY` mensajes (12 por defecto) | `memoria.json` | `/chat`, mención |
+| Datos | Frases fijas que el usuario pide recordar | `memoria.json` | `/recordar <dato>` |
+| Personalidad | Prompt por servidor | `memoria.json` | `/personalidad` |
+
+- `/memoria` muestra contexto y datos del usuario; `/reset` borra ambos.
+- Los datos se inyectan en el system prompt como "Datos que debes recordar de este usuario".
+- `memoria.json` está en `.gitignore` y sobrevive a reinicios del proceso, pero **no** a un
+  runtime de Colab reciclado: en ese caso se empieza de cero.
+- Ruta configurable con `MEMORIA_PATH`.
+
+Para memoria realmente duradera haría falta una base de datos (SQLite en disco persistente,
+Postgres o Turso). Es el siguiente paso natural si esto te sirve de verdad.
+
+---
+
+## 6. Mapa del código
 
 | Archivo | Responsabilidad |
 | --- | --- |
 | `bot.py` | `BotIA` (historial en memoria), comandos `/chat`, `/reset`, `/ping`, `/modelo`, `/log` (solo `manage_guild`), listener de menciones, cooldown 3 s por usuario. |
 | `ai.py` | `AIClient`: `POST {AI_BASE_URL}/chat/completions` con `aiohttp`; rota por la lista de modelos de respaldo cuando el principal esta caido, reintenta ante 429 respetando `Retry-After`, usa `reasoning_content` si `content` viene vacío y traduce errores HTTP (`400`, `401`, `403`, `404`, `429`) a `AIError` con mensaje claro. |
+| `memoria.py` | `Memoria`: historial, datos y personalidad persistidos en `memoria.json` (escritura atómica). |
 | `check.py` | Diagnóstico sin arrancar el bot: valida la key, lista modelos, comprueba que `AI_MODEL` exista, lanza un chat de prueba y (con `--discord`) verifica el token. `python check.py --discord`. |
 | `config.py` | Lee `.env` + variables de entorno, y `validar()` aborta si falta `DISCORD_TOKEN` o la key (salvo host local). |
 | `requirements.txt` | `discord.py`, `python-dotenv`, `aiohttp`. |
@@ -160,7 +212,7 @@ Comportamiento relevante:
 
 ---
 
-## 6. Problemas frecuentes
+## 7. Problemas frecuentes
 
 | Síntoma | Causa y solución |
 | --- | --- |
@@ -180,7 +232,7 @@ Comportamiento relevante:
 
 ---
 
-## 7. Límites de Colab (dilo claro si el usuario pregunta)
+## 8. Límites de Colab (dilo claro si el usuario pregunta)
 
 - Máximo ~12 h de sesión en el plan gratuito y desconexión tras ~90 min inactiva.
 - Sin persistencia, sin reinicio automático, sin IP fija. El bot deja de existir al cerrar el runtime.
@@ -189,7 +241,7 @@ Comportamiento relevante:
 
 ---
 
-## 8. Anexo para humanos (uso local en Windows)
+## 9. Anexo para humanos (uso local en Windows)
 
 Requiere Python 3.10+.
 

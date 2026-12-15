@@ -97,13 +97,16 @@ class AIClient:
     # ------------------------------------------------------------------ #
     # Chat
     # ------------------------------------------------------------------ #
-    async def chat(self, messages: list[dict[str, str]]) -> str:
+    async def chat(
+        self, messages: list[dict[str, str]], system_prompt: str | None = None
+    ) -> str:
         fallos: list[str] = []
+        sistema = system_prompt or self.system_prompt
 
         for modelo in self.modelos:
             for intento in range(self.retries + 1):
                 try:
-                    texto = await self._chat_una_vez(modelo, messages)
+                    texto = await self._chat_una_vez(modelo, messages, sistema)
                     self._ultimo_bueno = modelo
                     return texto
                 except _Fallo as exc:
@@ -117,10 +120,12 @@ class AIClient:
         detalle = " | ".join(fallos[-4:]) if fallos else "sin detalle"
         raise AIError(f"Ningun modelo respondio. {detalle}")
 
-    async def _chat_una_vez(self, modelo: str, messages: list[dict[str, str]]) -> str:
+    async def _chat_una_vez(
+        self, modelo: str, messages: list[dict[str, str]], system_prompt: str
+    ) -> str:
         payload = {
             "model": modelo,
-            "messages": [{"role": "system", "content": self.system_prompt}, *messages],
+            "messages": [{"role": "system", "content": system_prompt}, *messages],
             "temperature": 0.7,
             "max_tokens": self.max_tokens,
         }
