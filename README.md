@@ -11,6 +11,10 @@
 Bot de Discord en Python (`discord.py` 2.x) con chat de IA contra cualquier API compatible
 con OpenAI. Responde por comando `/chat` y cuando lo mencionan en un canal.
 
+Configuración por defecto en el repo: **NVIDIA NIM**
+(`https://integrate.api.nvidia.com/v1` + `nvidia/nemotron-3.5-bolt-e4b`), que es gratis para
+prototipos. Cambiar de proveedor es solo tocar `AI_BASE_URL` y `AI_MODEL`.
+
 ---
 
 ## 1. Reglas para el agente
@@ -71,7 +75,7 @@ for clave in ("DISCORD_TOKEN", "AI_API_KEY", "AI_BASE_URL", "AI_MODEL", "GUILD_I
 
 # Proveedor de IA (ajusta si el usuario usa otro)
 os.environ.setdefault("AI_BASE_URL", "https://integrate.api.nvidia.com/v1")
-os.environ.setdefault("AI_MODEL", "nvidia/nemotron-3.5-lightning-30b-a3b")
+os.environ.setdefault("AI_MODEL", "nvidia/nemotron-3.5-bolt-e4b")
 
 # Verificación sin exponer valores
 print({k: ("ok" if os.getenv(k) else "FALTA") for k in ("DISCORD_TOKEN", "AI_API_KEY", "AI_BASE_URL", "AI_MODEL")})
@@ -101,7 +105,7 @@ Salida esperada (si aparece, está funcionando):
 ```
 INFO     bot: Comandos sincronizados al instante en el servidor 123456789
 INFO     bot: Conectado como MiBot#1234 (id 123456789)
-INFO     bot: Modelo de IA: gpt-4o-mini en https://api.openai.com/v1
+INFO     bot: Modelo de IA: nvidia/nemotron-3.5-bolt-e4b en https://integrate.api.nvidia.com/v1
 ```
 
 ### Celda 4 — comprobación rápida
@@ -196,7 +200,7 @@ O doble clic en `start.bat`. Proveedores habituales:
 
 | Proveedor | `AI_BASE_URL` | `AI_MODEL` |
 | --- | --- | --- |
-| NVIDIA NIM (gratis, prototipos) | `https://integrate.api.nvidia.com/v1` | `nvidia/nemotron-3.5-lightning-30b-a3b` |
+| NVIDIA NIM (gratis, prototipos) | `https://integrate.api.nvidia.com/v1` | `nvidia/nemotron-3.5-bolt-e4b` |
 | Gemini (gratis) | `https://generativelanguage.googleapis.com/v1beta/openai` | `gemini-3.8-flash` |
 | Groq (gratis) | `https://api.groq.com/openai/v1` | `openai/gpt-oss-120b` |
 | OpenAI | `https://api.openai.com/v1` | `gpt-4o-mini` |

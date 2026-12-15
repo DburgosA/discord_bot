@@ -12,8 +12,8 @@ DISCORD_TOKEN: str = os.getenv("DISCORD_TOKEN", "").strip()
 GUILD_ID: str = os.getenv("GUILD_ID", "").strip()
 
 AI_API_KEY: str = os.getenv("AI_API_KEY", "").strip()
-AI_BASE_URL: str = os.getenv("AI_BASE_URL", "https://api.openai.com/v1").strip()
-AI_MODEL: str = os.getenv("AI_MODEL", "gpt-4o-mini").strip()
+AI_BASE_URL: str = os.getenv("AI_BASE_URL", "https://integrate.api.nvidia.com/v1").strip()
+AI_MODEL: str = os.getenv("AI_MODEL", "nvidia/nemotron-3.5-bolt-e4b").strip()
 AI_SYSTEM_PROMPT: str = os.getenv(
     "AI_SYSTEM_PROMPT",
     "Eres un asistente util y amable dentro de un servidor de Discord. "
