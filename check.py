@@ -64,7 +64,8 @@ async def comprobar_ia() -> bool:
         api_key=config.AI_API_KEY,
         base_url=config.AI_BASE_URL,
         model=config.AI_MODEL,
-        system_prompt=config.cargar_personalidad(),
+        # Prueba neutral: sin personalidad, para que el test sea determinista.
+        system_prompt="Responde de forma literal y muy breve, sin adoptar ningun personaje.",
         timeout=config.AI_TIMEOUT,
         max_tokens=config.AI_MAX_TOKENS,
         retries=config.AI_RETRIES,
