@@ -1,4 +1,4 @@
-"""Memoria del bot: historial, datos del usuario y personalidad por servidor.
+"""Memoria del bot: historial de conversacion y datos del usuario.
 
 Todo se guarda en un JSON local (por defecto `memoria.json`) para sobrevivir a
 reinicios del proceso. En Colab eso alcanza mientras la sesion siga viva; al
@@ -42,13 +42,13 @@ class Memoria:
             if not isinstance(datos, dict):
                 raise ValueError("formato inesperado")
         except FileNotFoundError:
-            return {"usuarios": {}, "personalidades": {}}
+            return {"usuarios": {}}
         except (OSError, ValueError) as exc:
             log.warning("No pude leer %s (%s); empiezo con memoria vacia", self.ruta, exc)
-            return {"usuarios": {}, "personalidades": {}}
+            return {"usuarios": {}}
 
+        datos.pop("personalidades", None)  # formato antiguo
         datos.setdefault("usuarios", {})
-        datos.setdefault("personalidades", {})
         return datos
 
     def _guardar(self) -> None:
@@ -105,27 +105,23 @@ class Memoria:
     def datos_usuario(self, clave: str) -> list[str]:
         return list(self._usuario(clave).get("datos", []))
 
-    def recordar(self, clave: str, dato: str) -> None:
+    def recordar(self, clave: str, dato: str) -> bool:
+        """Guarda un dato. Devuelve True solo si era nuevo."""
         usuario = self._usuario(clave)
         datos = usuario.setdefault("datos", [])
         dato = dato.strip()
-        if not dato:
-            return
-        if dato not in datos:
-            datos.append(dato)
+        if not dato or dato in datos:
+            return False
+
+        datos.append(dato)
         del datos[: max(0, len(datos) - self.max_datos)]
         self._guardar()
+        return True
 
-    # ------------------------------------------------------------------ #
-    # Personalidad por servidor
-    # ------------------------------------------------------------------ #
-    def personalidad(self, guild_id: int) -> str | None:
-        return self._datos.get("personalidades", {}).get(str(guild_id))
-
-    def set_personalidad(self, guild_id: int, texto: str | None) -> None:
-        personalidades = self._datos.setdefault("personalidades", {})
-        if texto:
-            personalidades[str(guild_id)] = texto.strip()
-        else:
-            personalidades.pop(str(guild_id), None)
-        self._guardar()
+    def contar(self) -> int:
+        """Cuantos usuarios tienen algo guardado."""
+        return sum(
+            1
+            for usuario in self._datos.get("usuarios", {}).values()
+            if usuario.get("datos") or usuario.get("historial")
+        )

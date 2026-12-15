@@ -98,7 +98,10 @@ class AIClient:
     # Chat
     # ------------------------------------------------------------------ #
     async def chat(
-        self, messages: list[dict[str, str]], system_prompt: str | None = None
+        self,
+        messages: list[dict[str, str]],
+        system_prompt: str | None = None,
+        log_fallos: bool = True,
     ) -> str:
         fallos: list[str] = []
         sistema = system_prompt or self.system_prompt
@@ -114,7 +117,10 @@ class AIClient:
                     if exc.espera and intento < self.retries:
                         await asyncio.sleep(exc.espera)
                         continue
-                    log.warning("Modelo %s no disponible: %s", modelo, exc)
+                    if log_fallos:
+                        log.warning("Modelo %s no disponible: %s", modelo, exc)
+                    else:
+                        log.debug("Modelo %s no disponible: %s", modelo, exc)
                     break
 
         detalle = " | ".join(fallos[-4:]) if fallos else "sin detalle"

@@ -50,11 +50,14 @@ async def comprobar_ia() -> bool:
     print(f"  MAX_HISTORY   {config.MAX_HISTORY}")
     print(f"  AI_TIMEOUT    {config.AI_TIMEOUT}s")
 
+    from_personalidad = config.cargar_personalidad() != config.AI_SYSTEM_PROMPT
+    print(f"  PERSONALIDAD  {'personalidad.txt' if from_personalidad else 'AI_SYSTEM_PROMPT'}")
+
     cliente = AIClient(
         api_key=config.AI_API_KEY,
         base_url=config.AI_BASE_URL,
         model=config.AI_MODEL,
-        system_prompt=config.AI_SYSTEM_PROMPT,
+        system_prompt=config.cargar_personalidad(),
         timeout=config.AI_TIMEOUT,
         max_tokens=config.AI_MAX_TOKENS,
         retries=config.AI_RETRIES,

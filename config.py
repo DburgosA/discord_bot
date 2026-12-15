@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import os
+from pathlib import Path
 
 from dotenv import load_dotenv
 
@@ -32,6 +33,22 @@ AI_MODEL_FALLBACK: list[str] = [
     for m in os.getenv("AI_MODEL_FALLBACK", "").split(",")
     if m.strip()
 ]
+
+# Personalidad: se lee de este archivo si existe; si no, de AI_SYSTEM_PROMPT.
+PERSONALIDAD_PATH: Path = Path(os.getenv("PERSONALIDAD_PATH", "personalidad.txt"))
+
+# Extraer datos del usuario automaticamente tras cada respuesta (1/0).
+# Desactivalo si te preocupa el cupo de la API: cada mensaje gasta 2 llamadas.
+MEMORIA_AUTO: bool = os.getenv("MEMORIA_AUTO", "1").strip().lower() not in ("0", "false", "no")
+
+
+def cargar_personalidad() -> str:
+    """Prioridad: personalidad.txt > AI_SYSTEM_PROMPT > valor por defecto."""
+    try:
+        texto = PERSONALIDAD_PATH.read_text(encoding="utf-8").strip()
+    except OSError:
+        texto = ""
+    return texto or AI_SYSTEM_PROMPT
 
 
 def validar() -> None:

@@ -6,3 +6,4 @@ __pycache__/
 *.log
 memoria.json
 memoria.tmp
+personalidad.txt

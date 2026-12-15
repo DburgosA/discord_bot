@@ -23,10 +23,13 @@ prototipos. Cambiar de proveedor es solo tocar `AI_BASE_URL` y `AI_MODEL`.
    que se vaya a subir.** En Colab van en *Secrets* (`🔑` en la barra izquierda) y se leen con `userdata`.
 2. **No importes `bot.py` dentro de una celda.** Jupyter ya tiene un event loop activo y `asyncio` falla.
    Siempre se ejecuta como proceso: `!python bot.py`.
-3. **No bloquees el notebook.** Arranca el bot en segundo plano con `nohup` y revisa el log.
-4. **No intentes mantener la sesión viva 24/7** (scripts de ping, `while True`, pestañas abiertas).
+3. **No bloquees el notebook.** Arranca el bot en segundo plano con `subprocess.Popen` y
+   `start_new_session=True` (celda 5), y revisa el log.
+4. **Una sola instancia.** Antes de arrancar, mata cualquier `bot.py` previo: varios procesos con el
+   mismo token producen varias respuestas por mensaje.
+5. **No intentes mantener la sesión viva 24/7** (scripts de ping, `while True`, pestañas abiertas).
    Colab no es un host de producción y eso va contra sus términos.
-5. Si algo falla, consulta la tabla de la sección 6 antes de cambiar código.
+6. Si algo falla, consulta la tabla de la sección 7 antes de cambiar código.
 
 ---
 
@@ -47,15 +50,28 @@ Indícale que los añada en **Secrets** de Colab con esos nombres exactos.
 
 ## 3. Arranque paso a paso
 
+El notebook `colab_inicio.ipynb` ya trae estas seis celdas listas. Aquí está lo que hace
+cada una, por si hay que rehacerlo a mano.
+
 ### Celda 1 — código y dependencias
 
 ```python
-!git clone https://github.com/DburgosA/discord_bot.git
-%cd discord_bot
-!pip install -q -r requirements.txt
+import os, subprocess
+
+REPO = "https://github.com/DburgosA/discord_bot.git"
+DEST = "/content/discord_bot"
+
+if not os.path.isdir(DEST):
+    subprocess.run(["git", "clone", REPO, DEST], check=True)
+else:
+    subprocess.run(["git", "-C", DEST, "pull", "--ff-only"], check=False)
+
+os.chdir(DEST)
+subprocess.run(["pip", "install", "-q", "-r", "requirements.txt"], check=True)
 ```
 
-Comprobación: `!ls` debe mostrar `bot.py`, `ai.py`, `config.py`, `requirements.txt`.
+Comprobación: deben aparecer `bot.py`, `ai.py`, `config.py`, `memoria.py`, `memoria_auto.py`,
+`check.py`.
 
 ### Celda 2 — cargar secretos
 
@@ -63,59 +79,101 @@ Comprobación: `!ls` debe mostrar `bot.py`, `ai.py`, `config.py`, `requirements.
 import os
 from google.colab import userdata
 
-for clave in ("DISCORD_TOKEN", "AI_API_KEY", "AI_BASE_URL", "AI_MODEL", "GUILD_ID"):
+CLAVES = ("DISCORD_TOKEN", "AI_API_KEY", "GUILD_ID", "AI_MODEL", "AI_MODEL_FALLBACK")
+
+for clave in CLAVES:
     try:
         valor = userdata.get(clave)
     except Exception:
         valor = None
     if valor:
         os.environ[clave] = valor.strip()
-    else:
-        print(f"AVISO: falta el secret {clave}")
 
-# Proveedor de IA (ajusta si el usuario usa otro)
-os.environ.setdefault("AI_BASE_URL", "https://integrate.api.nvidia.com/v1")
-os.environ.setdefault("AI_MODEL", "nvidia/nemotron-3.5-bolt-e4b")
-
-# Verificación sin exponer valores
-print({k: ("ok" if os.getenv(k) else "FALTA") for k in ("DISCORD_TOKEN", "AI_API_KEY", "AI_BASE_URL", "AI_MODEL")})
+print({k: ("ok" if os.getenv(k) else "-") for k in CLAVES})
 ```
 
-### Celda 3 — diagnosticar antes de arrancar
+`AI_BASE_URL` ya trae `https://integrate.api.nvidia.com/v1` por defecto. Solo hace falta
+definirlo si se usa otro proveedor.
+
+### Celda 3 — personalidad
 
 ```python
-!python check.py --discord
+from pathlib import Path
+
+personalidad = """
+Eres el asistente de este servidor de Discord. Habla en espanol neutro, con
+humor seco y sin emojis. Responde en una o dos frases, directo y sin rodeos.
+Si no sabes algo, dilo; no inventes datos ni fuentes.
+"""
+
+Path("/content/discord_bot/personalidad.txt").write_text(personalidad.strip() + "\n", encoding="utf-8")
 ```
 
-Valida la key, lista los modelos, comprueba que `AI_MODEL` exista, lanza una petición
-de chat real y verifica el token de Discord. Todo sin imprimir secretos.
-Si algo sale `[FALLO]`, arréglalo antes de seguir: el bot arrancaría igual pero fallaría
-en cada mensaje.
+Se lee al arrancar. Para cambiarla: editar el texto, ejecutar la celda y relanzar la celda 5.
+Prioridad: `personalidad.txt` > `AI_SYSTEM_PROMPT` > valor por defecto. Plantilla en
+`personalidad.ejemplo.txt`.
 
-### Celda 4 — lanzar el bot
+### Celda 4 — diagnosticar antes de arrancar
 
 ```python
-!nohup python bot.py > bot.log 2>&1 &
-!sleep 8
-!tail -n 30 bot.log
+!cd /content/discord_bot && python check.py --discord
 ```
 
-Salida esperada (si aparece, está funcionando):
+Valida la key, lista los modelos, comprueba que `AI_MODEL` y los respaldos existan, lanza una
+petición de chat real e indica de qué fuente sale la personalidad, sin imprimir secretos.
+Si algo sale `[FALLO]`, arréglalo antes de seguir: el bot arrancaría igual pero fallaría en
+cada mensaje.
+
+### Celda 5 — arrancar (una sola instancia)
+
+```python
+import os, signal, subprocess, time
+
+DEST = "/content/discord_bot"
+
+def procesos_del_bot():
+    encontrados = []
+    for pid in filter(str.isdigit, os.listdir("/proc")):
+        try:
+            cmd = open(f"/proc/{pid}/cmdline").read().replace("\0", " ").strip()
+        except OSError:
+            continue
+        if cmd and "bot.py" in cmd and "ipykernel" not in cmd:
+            encontrados.append((int(pid), cmd))
+    return encontrados
+
+for pid, cmd in procesos_del_bot():
+    os.kill(pid, signal.SIGKILL)
+
+time.sleep(1)
+os.chdir(DEST)
+subprocess.Popen(["python", "bot.py"], stdout=open("bot.log", "w"),
+                 stderr=subprocess.STDOUT, start_new_session=True)
+time.sleep(10)
+print(f"Procesos activos: {len(procesos_del_bot())}")
+print(open(f"{DEST}/bot.log", encoding="utf-8", errors="replace").read()[-1200:])
+```
+
+Salida esperada:
 
 ```
 INFO     bot: Comandos sincronizados al instante en el servidor 123456789
 INFO     bot: Conectado como MiBot#1234 (id 123456789)
 INFO     bot: Modelo de IA: nvidia/nemotron-3.5-bolt-e4b en https://integrate.api.nvidia.com/v1
+INFO     bot: Respaldos: nvidia/nemotron-3.5-lightning-30b-a3b
 ```
 
-### Celda 4 — comprobación rápida
+Debe decir **Procesos activos: 1**. Si dice más, reiniciar la sesión de Colab y repetir.
+
+### Celda 6 — monitorear
 
 ```python
-!grep -i "Conectado como" bot.log || echo "NO CONECTADO"
-!pgrep -af "python bot.py" || echo "PROCESO NO VIVO"
+!tail -n 40 /content/discord_bot/bot.log
+!grep -c "no disponible" /content/discord_bot/bot.log   # veces que rotó al respaldo
+!pgrep -af bot.py                                        # debe ser 1
 ```
 
-Si falla, ve a la sección 6. Para detener el bot: `!pkill -f "python bot.py"`.
+Para detener el bot: `!pkill -f bot.py`. Si falla algo, ve a la sección 7.
 
 ---
 
@@ -129,7 +187,7 @@ El agente no puede hablar por Discord. Pide al usuario que, en el servidor:
 4. Use `/reset` → confirma que borró el historial.
 5. Use `/modelo` → muestra modelo y proveedor.
 6. Use `/recordar dato:me llamo Daniel` y luego `/memoria` → el dato aparece guardado.
-7. Use `/personalidad` (admin) con un prompt corto → el tono cambia en los siguientes mensajes.
+7. Hable normal con el bot y revise `/memoria`: los datos se añaden solos, sin `/recordar`.
 
 Si el 1 y 2 fallan, es token/permisos. Si el 3 falla, falta el *Message Content Intent*.
 
@@ -137,50 +195,50 @@ Si el 1 y 2 fallan, es token/permisos. Si el 3 falla, falta el *Message Content 
 
 ## 5. Personalidad y memoria
 
-### Personalidad
+### Personalidad (desde consola)
 
-Hay dos niveles, del más general al más específico:
+Tres formas, por orden de prioridad:
 
-1. **Global** (`AI_SYSTEM_PROMPT` en `.env` o en Secrets): define el tono por defecto.
-2. **Por servidor** (`/personalidad` + texto, solo admins): sobrescribe la global en ese guild.
-   `/personalidad` sin texto borra el override.
+1. **`personalidad.txt`** en el directorio del bot (ignorado por git). Es lo normal en Colab.
+2. **`AI_SYSTEM_PROMPT`** en `.env` o en Secrets.
+3. El valor por defecto del código.
 
-Ejemplos de prompt que funcionan bien:
+```python
+# Celda de Colab: escribe la personalidad y reinicia el bot
+from pathlib import Path
 
-```
+Path("/content/discord_bot/personalidad.txt").write_text("""
 Eres el asistente del servidor. Habla en espanol neutro, con humor seco y sin emojis.
-Respuestas de una o dos frases. Si no sabes algo, dilo sin inventar.
+Responde en una o dos frases. Si no sabes algo, dilo sin inventar.
+""".strip(), encoding="utf-8")
 ```
 
-```
-Eres un gato llamado Michi que vive en el servidor. Responde en tercera persona,
-con pereza y algun "miau" ocasional, pero da informacion correcta.
-```
+Se lee al arrancar: después de editarla hay que relanzar el bot (celda 4). Plantilla en
+`personalidad.ejemplo.txt`.
 
-```
-Eres un profesor tecnico. Explica paso a paso, con ejemplos cortos de codigo,
-y termina siempre con una pregunta de comprobacion.
-```
+Consejos: di idioma, largo máximo y tono. No metas 50 líneas: gastan contexto en cada
+mensaje y el modelo los diluye.
 
-Consejos: di el idioma, el largo máximo y el tono. Evita prompts de 50 líneas: gastan
-contexto en cada mensaje y el modelo los diluye.
+### Memoria (automática)
 
-### Memoria
+| Tipo | Cómo se llena | Dónde vive |
+| --- | --- | --- |
+| Contexto | Automático: últimos `MAX_HISTORY` mensajes (12) | `memoria.json` |
+| Datos | Automático: tras cada respuesta, un extractor saca datos duraderos | `memoria.json` |
 
-| Tipo | Qué guarda | Dónde vive | Comando |
-| --- | --- | --- | --- |
-| Contexto | Últimos `MAX_HISTORY` mensajes (12 por defecto) | `memoria.json` | `/chat`, mención |
-| Datos | Frases fijas que el usuario pide recordar | `memoria.json` | `/recordar <dato>` |
-| Personalidad | Prompt por servidor | `memoria.json` | `/personalidad` |
+- El extractor corre en segundo plano con `max_tokens=250`, así que no retrasa la respuesta
+  (solo añade una llamada extra a la API por mensaje).
+- Guarda nombre, ubicación, preferencias, herramientas, proyectos. Ignora saludos y cosas
+  efímeras. Máximo 20 datos por usuario, sin duplicados.
+- Los datos se inyectan al prompt como "Datos que debes recordar de este usuario", así que
+  siguen ahí cuando el historial ya se recortó.
+- `/memoria` muestra qué sabe de ti; `/reset` lo borra; `/recordar` permite añadir algo a mano.
+- `MEMORIA_AUTO=0` desactiva la extracción (vuelve al historial solo) si el cupo de la API aprieta.
+- `memoria.json` sobrevive a reinicios del proceso, pero **no** a un runtime de Colab reciclado.
+  Ruta configurable con `MEMORIA_PATH`.
 
-- `/memoria` muestra contexto y datos del usuario; `/reset` borra ambos.
-- Los datos se inyectan en el system prompt como "Datos que debes recordar de este usuario".
-- `memoria.json` está en `.gitignore` y sobrevive a reinicios del proceso, pero **no** a un
-  runtime de Colab reciclado: en ese caso se empieza de cero.
-- Ruta configurable con `MEMORIA_PATH`.
-
-Para memoria realmente duradera haría falta una base de datos (SQLite en disco persistente,
-Postgres o Turso). Es el siguiente paso natural si esto te sirve de verdad.
+Para memoria de verdad duradera hace falta una base de datos (SQLite en disco persistente,
+Postgres o Turso). Es el siguiente paso si el bot te acaba sirviendo.
 
 ---
 
@@ -188,23 +246,26 @@ Postgres o Turso). Es el siguiente paso natural si esto te sirve de verdad.
 
 | Archivo | Responsabilidad |
 | --- | --- |
-| `bot.py` | `BotIA` (historial en memoria), comandos `/chat`, `/reset`, `/ping`, `/modelo`, `/log` (solo `manage_guild`), listener de menciones, cooldown 3 s por usuario. |
+| `bot.py` | `BotIA`: historial en `memoria.json`, comandos `/chat`, `/reset`, `/memoria`, `/recordar`, `/ping`, `/modelo`, `/log` (solo `manage_guild`), listener de menciones, cooldown 3 s por usuario. |
 | `ai.py` | `AIClient`: `POST {AI_BASE_URL}/chat/completions` con `aiohttp`; rota por la lista de modelos de respaldo cuando el principal esta caido, reintenta ante 429 respetando `Retry-After`, usa `reasoning_content` si `content` viene vacío y traduce errores HTTP (`400`, `401`, `403`, `404`, `429`) a `AIError` con mensaje claro. |
-| `memoria.py` | `Memoria`: historial, datos y personalidad persistidos en `memoria.json` (escritura atómica). |
-| `check.py` | Diagnóstico sin arrancar el bot: valida la key, lista modelos, comprueba que `AI_MODEL` exista, lanza un chat de prueba y (con `--discord`) verifica el token. `python check.py --discord`. |
-| `config.py` | Lee `.env` + variables de entorno, y `validar()` aborta si falta `DISCORD_TOKEN` o la key (salvo host local). |
+| `memoria.py` | `Memoria`: historial y datos persistidos en `memoria.json` (escritura atómica). |
+| `memoria_auto.py` | Extractor en segundo plano: pide al modelo los datos duraderos y los devuelve como lista. |
+| `personalidad.ejemplo.txt` | Plantilla de personalidad para copiar a `personalidad.txt`. |
+| `check.py` | Diagnóstico sin arrancar el bot: valida la key, lista modelos, comprueba que `AI_MODEL` exista, lanza un chat de prueba e indica la fuente de la personalidad; con `--discord` verifica el token. `python check.py --discord`. |
+| `config.py` | Lee `.env` + variables de entorno, resuelve la personalidad y `validar()` aborta si falta `DISCORD_TOKEN` o la key (salvo host local). |
 | `requirements.txt` | `discord.py`, `python-dotenv`, `aiohttp`. |
 | `start.bat` | Arranque en Windows: crea `.venv`, instala deps, ejecuta. Irrelevante en Colab. |
-| `colab_inicio.ipynb` | Notebook listo para abrir en Colab: clonar, cargar secretos, diagnosticar y arrancar. |
+| `colab_inicio.ipynb` | Notebook listo para abrir en Colab: repo, secretos, personalidad, diagnóstico, arranque único y monitoreo. |
 
 Comportamiento relevante:
 
-- Historial por usuario y servidor, recortado a `MAX_HISTORY` mensajes (por defecto 12). Vive en RAM:
-  se pierde al reiniciar el proceso (normal y aceptable en Colab).
+- Historial por usuario y servidor, recortado a `MAX_HISTORY` mensajes (por defecto 12), y datos
+  duraderos extraídos automáticamente. Ambos viven en `memoria.json` y sobreviven a reinicios del
+  proceso (no a un runtime de Colab reciclado).
 - Respuestas largas se parten en trozos de 1900 caracteres.
 - Variables de entorno admitidas: `DISCORD_TOKEN`, `GUILD_ID`, `AI_API_KEY`, `AI_BASE_URL`,
-  `AI_MODEL`, `AI_MODEL_FALLBACK`, `AI_SYSTEM_PROMPT`, `MAX_HISTORY`, `AI_MAX_TOKENS`,
-  `AI_RETRIES`, `AI_TIMEOUT`.
+  `AI_MODEL`, `AI_MODEL_FALLBACK`, `AI_SYSTEM_PROMPT`, `PERSONALIDAD_PATH`, `MAX_HISTORY`,
+  `AI_MAX_TOKENS`, `AI_RETRIES`, `AI_TIMEOUT`, `MEMORIA_PATH`, `MEMORIA_AUTO`.
 - Si el modelo principal devuelve `DEGRADED`, `404`, `503` o `429`, se prueba el siguiente de
   `AI_MODEL_FALLBACK` y se recuerda el que funcionó.
 - Los errores que ve el usuario son genéricos; el detalle técnico queda en `bot.log` y se
@@ -228,7 +289,9 @@ Comportamiento relevante:
 | Respuesta vacía / `El modelo no devolvio texto` | El modelo usa modo razonamiento. Usa uno sin thinking (p. ej. un Lightning/Flash). |
 | `No pude conectar con el proveedor de IA` | `AI_BASE_URL` incorrecta o sin salida a internet. NVIDIA: `https://integrate.api.nvidia.com/v1`. |
 | `RuntimeError: asyncio.run() cannot be called from a running event loop` | Intentaste importar `bot.py` en una celda. Ejecútalo con `!python bot.py`. |
-| El proceso muere solo | Sesión de Colab reciclada por inactividad (~90 min) o límite de ~12 h. Es esperado: relanza la celda 3. |
+| El proceso muere solo | Sesión de Colab reciclada por inactividad (~90 min) o límite de ~12 h. Es esperado: relanza la celda 5. |
+| La personalidad no cambia | Se lee al arrancar: vuelve a ejecutar la celda 3 y luego la 5. |
+| `/memoria` sale vacío | El mensaje fue muy corto (<8 caracteres) o el modelo no devolvió datos. Habla normal y revisa el log con `/log`. |
 
 ---
 

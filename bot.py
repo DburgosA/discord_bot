@@ -2,19 +2,22 @@
 
 Comandos:
     /chat <pregunta>  -> habla con la IA (recuerda el contexto por usuario)
-    /reset            -> borra tu historial y tus datos guardados
-    /recordar <dato>  -> guarda un dato tuyo para que la IA lo recuerde
+    /reset            -> borra tu historial y lo que el bot sabe de ti
     /memoria          -> muestra lo que el bot recuerda de ti
-    /personalidad     -> define como habla el bot en este servidor (admins)
+    /recordar <dato>  -> guarda un dato a mano (normalmente es automatico)
     /ping             -> latencia del bot
     /modelo           -> muestra el modelo configurado
     /log              -> ultimas lineas del log (solo admins)
+
+La personalidad se define en consola (personalidad.txt o AI_SYSTEM_PROMPT).
+Los datos del usuario se extraen solos despues de cada respuesta.
 
 Tambien responde cuando lo mencionas en un canal.
 """
 
 from __future__ import annotations
 
+import asyncio
 import logging
 from pathlib import Path
 
@@ -25,6 +28,7 @@ from discord.ext import commands
 import config
 from ai import AIClient, AIError
 from memoria import Memoria
+from memoria_auto import extraer_datos
 
 logging.basicConfig(
     level=logging.INFO,
@@ -68,15 +72,30 @@ class BotIA(commands.Bot):
             api_key=config.AI_API_KEY,
             base_url=config.AI_BASE_URL,
             model=config.AI_MODEL,
-            system_prompt=config.AI_SYSTEM_PROMPT,
+            system_prompt=config.cargar_personalidad(),
             timeout=config.AI_TIMEOUT,
             max_tokens=config.AI_MAX_TOKENS,
             retries=config.AI_RETRIES,
             modelos_respaldo=config.AI_MODEL_FALLBACK,
         )
+        # Cliente aparte para extraer datos: respuestas cortas y sin reintentos.
+        self.extractor = AIClient(
+            api_key=config.AI_API_KEY,
+            base_url=config.AI_BASE_URL,
+            model=config.AI_MODEL,
+            system_prompt="",
+            timeout=config.AI_TIMEOUT,
+            max_tokens=250,
+            retries=0,
+            modelos_respaldo=config.AI_MODEL_FALLBACK,
+        )
         self.memoria = Memoria(max_historial=config.MAX_HISTORY)
+        self._tareas: set[asyncio.Task] = set()
+        # Se crea en setup_hook, cuando ya hay un loop corriendo.
+        self._sem_extraccion: asyncio.Semaphore | None = None
 
     async def setup_hook(self) -> None:
+        self._sem_extraccion = asyncio.Semaphore(1)
         if config.GUILD_ID:
             guild = discord.Object(id=int(config.GUILD_ID))
             self.tree.copy_global_to(guild=guild)
@@ -87,6 +106,9 @@ class BotIA(commands.Bot):
             log.info("Comandos globales sincronizados (pueden tardar hasta 1 hora)")
 
     async def close(self) -> None:
+        for tarea in list(self._tareas):
+            tarea.cancel()
+        await self.extractor.close()
         await self.ai.close()
         await super().close()
 
@@ -97,8 +119,8 @@ class BotIA(commands.Bot):
     def clave(interaction: discord.Interaction) -> str:
         return f"{interaction.guild_id or 0}:{interaction.user.id}"
 
-    def system_prompt(self, clave: str, guild_id: int | None) -> str:
-        base = self.memoria.personalidad(guild_id or 0) or config.AI_SYSTEM_PROMPT
+    def system_prompt(self, clave: str) -> str:
+        base = self.ai.system_prompt
         datos = self.memoria.datos_usuario(clave)
         if datos:
             base = base.rstrip() + "\n\nDatos que debes recordar de este usuario:\n" + "\n".join(
@@ -106,14 +128,14 @@ class BotIA(commands.Bot):
             )
         return base
 
-    async def preguntar(self, clave: str, pregunta: str, guild_id: int | None = None) -> str:
+    async def preguntar(self, clave: str, pregunta: str) -> str:
         """Anade la pregunta al historial, consulta a la IA y guarda la respuesta."""
         self.memoria.agregar(clave, "user", pregunta)
 
         try:
             respuesta = await self.ai.chat(
                 self.memoria.historial(clave),
-                system_prompt=self.system_prompt(clave, guild_id),
+                system_prompt=self.system_prompt(clave),
             )
         except AIError:
             # No dejamos la pregunta huerfana en el historial.
@@ -121,7 +143,31 @@ class BotIA(commands.Bot):
             raise
 
         self.memoria.agregar(clave, "assistant", respuesta)
+        self._lanzar_extraccion(clave, pregunta, respuesta)
         return respuesta
+
+    # ------------------------------------------------------------------ #
+    # Memoria automatica
+    # ------------------------------------------------------------------ #
+    def _lanzar_extraccion(self, clave: str, pregunta: str, respuesta: str) -> None:
+        """Lanza la extraccion de datos en segundo plano, sin frenar la respuesta."""
+        if not config.MEMORIA_AUTO:
+            return
+        if len(pregunta.strip()) < 8:
+            return
+        tarea = asyncio.create_task(self._extraer(clave, pregunta, respuesta))
+        self._tareas.add(tarea)
+        tarea.add_done_callback(self._tareas.discard)
+
+    async def _extraer(self, clave: str, pregunta: str, respuesta: str) -> None:
+        if self._sem_extraccion is None:
+            self._sem_extraccion = asyncio.Semaphore(1)
+        async with self._sem_extraccion:
+            datos = await extraer_datos(self.extractor, pregunta, respuesta)
+
+        nuevos = [dato for dato in datos if self.memoria.recordar(clave, dato)]
+        if nuevos:
+            log.info("Memoria: %d dato(s) nuevos (%s)", len(nuevos), clave)
 
     async def on_ready(self) -> None:
         log.info("Conectado como %s (id %s)", self.user, getattr(self.user, "id", "?"))
@@ -143,9 +189,7 @@ async def chat(interaction: discord.Interaction, pregunta: str) -> None:
     await interaction.response.defer(thinking=True)
 
     try:
-        respuesta = await bot.preguntar(
-            bot.clave(interaction), pregunta, interaction.guild_id
-        )
+        respuesta = await bot.preguntar(bot.clave(interaction), pregunta)
     except AIError as exc:
         log.warning("Error de IA: %s", exc)
         await interaction.followup.send(MENSAJE_ERROR)
@@ -169,13 +213,15 @@ async def reset(interaction: discord.Interaction) -> None:
         await interaction.response.send_message("No tenia nada guardado sobre ti.", ephemeral=True)
 
 
-@bot.tree.command(name="recordar", description="Guarda un dato tuyo para que la IA lo recuerde siempre")
+@bot.tree.command(name="recordar", description="Guarda un dato tuyo a mano (normalmente se hace solo)")
 @app_commands.describe(dato="Ej: me llamo Daniel, soy de Chile, prefiero respuestas cortas")
 async def recordar(interaction: discord.Interaction, dato: str) -> None:
-    bot.memoria.recordar(bot.clave(interaction), dato)
-    await interaction.response.send_message(
-        f"Anotado: {dato[:200]}", ephemeral=True
-    )
+    nuevo = bot.memoria.recordar(bot.clave(interaction), dato)
+    if nuevo:
+        mensaje = f"Anotado: {dato[:200]}"
+    else:
+        mensaje = "Eso ya lo tenia guardado."
+    await interaction.response.send_message(mensaje, ephemeral=True)
 
 
 @bot.tree.command(name="memoria", description="Muestra lo que el bot recuerda de ti")
@@ -186,35 +232,18 @@ async def ver_memoria(interaction: discord.Interaction) -> None:
 
     if not datos and not historial:
         await interaction.response.send_message(
-            "Todavia no se nada de ti. Usa `/recordar` para darme datos.",
+            "Todavia no se nada de ti. Habla conmigo un rato y lo ire guardando.",
             ephemeral=True,
         )
         return
 
     lineas = [f"Contexto: {len(historial)}/{config.MAX_HISTORY} mensajes"]
     if datos:
-        lineas.append("Datos guardados:")
+        lineas.append("Datos guardados automaticamente:")
         lineas.extend(f"- {dato}" for dato in datos)
 
     texto = "\n".join(lineas)[:1800]
     await interaction.response.send_message(f"```\n{texto}\n```", ephemeral=True)
-
-
-@bot.tree.command(name="personalidad", description="Define como habla el bot en este servidor (admins)")
-@app_commands.describe(texto="Instrucciones de personalidad. Vacio = volver a la del .env")
-@app_commands.checks.has_permissions(manage_guild=True)
-async def personalidad(interaction: discord.Interaction, texto: str | None = None) -> None:
-    guild_id = interaction.guild_id or 0
-    if texto:
-        bot.memoria.set_personalidad(guild_id, texto)
-        await interaction.response.send_message(
-            f"Personalidad actualizada para este servidor:\n> {texto[:400]}", ephemeral=True
-        )
-    else:
-        bot.memoria.set_personalidad(guild_id, None)
-        await interaction.response.send_message(
-            "Personalidad propia eliminada; vuelvo a la del `.env`.", ephemeral=True
-        )
 
 
 @bot.tree.command(name="ping", description="Muestra la latencia del bot")
@@ -302,9 +331,7 @@ async def on_message(message: discord.Message) -> None:
     clave = f"{message.guild.id if message.guild else 0}:{message.author.id}"
     async with message.channel.typing():
         try:
-            respuesta = await bot.preguntar(
-                clave, pregunta, message.guild.id if message.guild else None
-            )
+            respuesta = await bot.preguntar(clave, pregunta)
         except AIError as exc:
             log.warning("Error de IA: %s", exc)
             await message.reply(MENSAJE_ERROR, mention_author=False)
