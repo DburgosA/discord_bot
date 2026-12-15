@@ -172,6 +172,7 @@ Comportamiento relevante:
 | `401` del proveedor de IA | `AI_API_KEY` inválida. Revisa la clave o cambia de proveedor. |
 | `429` | Sin cuota o demasiadas peticiones. Espera o cambia de modelo/key. |
 | `404 model not found` | `AI_MODEL` descontinuado. `python check.py` lista los IDs vivos. |
+| Varias respuestas por cada mensaje | Hay procesos del bot duplicados (misma sesión u otra pestaña). Rota el token en el portal, actualiza el secret y arranca una sola instancia. |
 | Respuesta vacía / `El modelo no devolvio texto` | El modelo usa modo razonamiento. Usa uno sin thinking (p. ej. un Lightning/Flash). |
 | `No pude conectar con el proveedor de IA` | `AI_BASE_URL` incorrecta o sin salida a internet. NVIDIA: `https://integrate.api.nvidia.com/v1`. |
 | `RuntimeError: asyncio.run() cannot be called from a running event loop` | Intentaste importar `bot.py` en una celda. Ejecútalo con `!python bot.py`. |
