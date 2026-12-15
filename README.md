@@ -3,6 +3,10 @@
 > **Documento escrito para que lo lea un agente de IA dentro de Google Colab.**
 > Si eres una IA ejecutando este notebook: sigue las secciones en orden, no inventes pasos
 > y pide al usuario solo lo que no puedas obtener por tu cuenta (token y API key).
+>
+> Atajo: abre **[`colab_inicio.ipynb`](colab_inicio.ipynb)** en Colab
+> (`https://colab.research.google.com/github/DburgosA/discord_bot/blob/main/colab_inicio.ipynb`)
+> y ejecuta las celdas en orden.
 
 Bot de Discord en Python (`discord.py` 2.x) con chat de IA contra cualquier API compatible
 con OpenAI. Responde por comando `/chat` y cuando lo mencionan en un canal.
@@ -55,25 +59,36 @@ Comprobación: `!ls` debe mostrar `bot.py`, `ai.py`, `config.py`, `requirements.
 import os
 from google.colab import userdata
 
-for clave in ("DISCORD_TOKEN", "AI_API_KEY", "GUILD_ID"):
+for clave in ("DISCORD_TOKEN", "AI_API_KEY", "AI_BASE_URL", "AI_MODEL", "GUILD_ID"):
     try:
         valor = userdata.get(clave)
     except Exception:
         valor = None
     if valor:
-        os.environ[clave] = valor
+        os.environ[clave] = valor.strip()
     else:
         print(f"AVISO: falta el secret {clave}")
 
 # Proveedor de IA (ajusta si el usuario usa otro)
-os.environ.setdefault("AI_BASE_URL", "https://api.openai.com/v1")
-os.environ.setdefault("AI_MODEL", "gpt-4o-mini")
+os.environ.setdefault("AI_BASE_URL", "https://integrate.api.nvidia.com/v1")
+os.environ.setdefault("AI_MODEL", "nvidia/nemotron-3.5-lightning-30b-a3b")
 
 # Verificación sin exponer valores
-print({k: ("ok" if os.getenv(k) else "FALTA") for k in ("DISCORD_TOKEN", "AI_API_KEY", "GUILD_ID")})
+print({k: ("ok" if os.getenv(k) else "FALTA") for k in ("DISCORD_TOKEN", "AI_API_KEY", "AI_BASE_URL", "AI_MODEL")})
 ```
 
-### Celda 3 — lanzar el bot
+### Celda 3 — diagnosticar antes de arrancar
+
+```python
+!python check.py --discord
+```
+
+Valida la key, lista los modelos, comprueba que `AI_MODEL` exista, lanza una petición
+de chat real y verifica el token de Discord. Todo sin imprimir secretos.
+Si algo sale `[FALLO]`, arréglalo antes de seguir: el bot arrancaría igual pero fallaría
+en cada mensaje.
+
+### Celda 4 — lanzar el bot
 
 ```python
 !nohup python bot.py > bot.log 2>&1 &
@@ -119,10 +134,12 @@ Si el 1 y 2 fallan, es token/permisos. Si el 3 falla, falta el *Message Content 
 | Archivo | Responsabilidad |
 | --- | --- |
 | `bot.py` | `BotIA` (historial en memoria), comandos `/chat`, `/reset`, `/ping`, `/modelo`, listener de menciones, cooldown 3 s por usuario. |
-| `ai.py` | `AIClient`: `POST {AI_BASE_URL}/chat/completions` con `aiohttp`; traduce errores HTTP a `AIError` con mensaje claro. |
+| `ai.py` | `AIClient`: `POST {AI_BASE_URL}/chat/completions` con `aiohttp`; reintenta ante 429 respetando `Retry-After`, usa `reasoning_content` si `content` viene vacío y traduce errores HTTP (`401`, `403`, `404`, `429`) a `AIError` con mensaje claro. |
+| `check.py` | Diagnóstico sin arrancar el bot: valida la key, lista modelos, comprueba que `AI_MODEL` exista, lanza un chat de prueba y (con `--discord`) verifica el token. `python check.py --discord`. |
 | `config.py` | Lee `.env` + variables de entorno, y `validar()` aborta si falta `DISCORD_TOKEN` o la key (salvo host local). |
 | `requirements.txt` | `discord.py`, `python-dotenv`, `aiohttp`. |
 | `start.bat` | Arranque en Windows: crea `.venv`, instala deps, ejecuta. Irrelevante en Colab. |
+| `colab_inicio.ipynb` | Notebook listo para abrir en Colab: clonar, cargar secretos, diagnosticar y arrancar. |
 
 Comportamiento relevante:
 
@@ -130,7 +147,7 @@ Comportamiento relevante:
   se pierde al reiniciar el proceso (normal y aceptable en Colab).
 - Respuestas largas se parten en trozos de 1900 caracteres.
 - Variables de entorno admitidas: `DISCORD_TOKEN`, `GUILD_ID`, `AI_API_KEY`, `AI_BASE_URL`,
-  `AI_MODEL`, `AI_SYSTEM_PROMPT`, `MAX_HISTORY`, `AI_TIMEOUT`.
+  `AI_MODEL`, `AI_SYSTEM_PROMPT`, `MAX_HISTORY`, `AI_MAX_TOKENS`, `AI_RETRIES`, `AI_TIMEOUT`.
 
 ---
 
@@ -145,7 +162,9 @@ Comportamiento relevante:
 | `/chat` no aparece en Discord | Sin `GUILD_ID` la sincronización global tarda hasta 1 hora. Añade `GUILD_ID` y reinicia. |
 | `401` del proveedor de IA | `AI_API_KEY` inválida. Revisa la clave o cambia de proveedor. |
 | `429` | Sin cuota o demasiadas peticiones. Espera o cambia de modelo/key. |
-| `No pude conectar con el proveedor de IA` | `AI_BASE_URL` incorrecta o sin salida a internet. Debe terminar en `/v1`. |
+| `404 model not found` | `AI_MODEL` descontinuado. `python check.py` lista los IDs vivos. |
+| Respuesta vacía / `El modelo no devolvio texto` | El modelo usa modo razonamiento. Usa uno sin thinking (p. ej. un Lightning/Flash). |
+| `No pude conectar con el proveedor de IA` | `AI_BASE_URL` incorrecta o sin salida a internet. NVIDIA: `https://integrate.api.nvidia.com/v1`. |
 | `RuntimeError: asyncio.run() cannot be called from a running event loop` | Intentaste importar `bot.py` en una celda. Ejecútalo con `!python bot.py`. |
 | El proceso muere solo | Sesión de Colab reciclada por inactividad (~90 min) o límite de ~12 h. Es esperado: relanza la celda 3. |
 
@@ -177,6 +196,7 @@ O doble clic en `start.bat`. Proveedores habituales:
 
 | Proveedor | `AI_BASE_URL` | `AI_MODEL` |
 | --- | --- | --- |
+| NVIDIA NIM (gratis, prototipos) | `https://integrate.api.nvidia.com/v1` | `nvidia/nemotron-3.5-lightning-30b-a3b` |
 | Gemini (gratis) | `https://generativelanguage.googleapis.com/v1beta/openai` | `gemini-3.8-flash` |
 | Groq (gratis) | `https://api.groq.com/openai/v1` | `openai/gpt-oss-120b` |
 | OpenAI | `https://api.openai.com/v1` | `gpt-4o-mini` |
@@ -185,3 +205,25 @@ O doble clic en `start.bat`. Proveedores habituales:
 | Ollama local | `http://localhost:11434/v1` | `llama3.2` |
 
 `.env` está en `.gitignore`: nunca se sube al repo.
+
+### Elegir modelo en NVIDIA NIM
+
+En <https://build.nvidia.com> el catálogo se filtra por *Use Case*. Para este bot sirve
+**Retrieval Augmented Generation** (son LLM de chat) o, sin filtro, cualquier modelo de
+*Text Generation* con el badge **Free Endpoint**. No sirven: Image Generation,
+Speech-to-Text, Text-to-Image, Text-to-Speech, Image-to-Text, Text-to-Embedding,
+Object Detection, OCR, Synthetic Data Generation, Text Translation, Drug Discovery,
+Route Optimization, Weather Simulation.
+
+Requisitos para que funcione con `ai.py`:
+
+1. `POST /chat/completions` (todos los chat de NIM lo tienen).
+2. Texto → texto, sin depender de tool calling.
+3. Que no active razonamiento por defecto: si responde vacío, `ai.py` cae a
+   `reasoning_content`, pero es mejor un modelo directo (Lightning, Flash).
+
+Los IDs cambian y los retiran sin avisar. La fuente de verdad es:
+
+```python
+!python check.py        # lista candidatos si AI_MODEL ya no existe
+```

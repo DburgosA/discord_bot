@@ -22,6 +22,8 @@ AI_SYSTEM_PROMPT: str = os.getenv(
 
 MAX_HISTORY: int = int(os.getenv("MAX_HISTORY", "12"))
 AI_TIMEOUT: int = int(os.getenv("AI_TIMEOUT", "60"))
+AI_MAX_TOKENS: int = int(os.getenv("AI_MAX_TOKENS", "800"))
+AI_RETRIES: int = int(os.getenv("AI_RETRIES", "1"))
 
 
 def validar() -> None:

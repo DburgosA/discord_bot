@@ -57,6 +57,8 @@ class BotIA(commands.Bot):
             model=config.AI_MODEL,
             system_prompt=config.AI_SYSTEM_PROMPT,
             timeout=config.AI_TIMEOUT,
+            max_tokens=config.AI_MAX_TOKENS,
+            retries=config.AI_RETRIES,
         )
         # (guild_id, user_id) -> historial de mensajes
         self.historiales: dict[tuple[int, int], list[dict[str, str]]] = {}
