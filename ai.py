@@ -170,8 +170,20 @@ class AIClient:
             elif error:
                 detalle = str(error)
 
+            if not detalle:
+                for clave in ("detail", "message", "msg"):
+                    valor = data.get(clave)
+                    if valor:
+                        detalle = str(valor)
+                        break
+
+            if not detalle:
+                detalle = str(data)
+
         base = f"El proveedor de IA respondio {status} {reason or ''}".strip()
-        if status == 401:
+        if status == 400:
+            base += " (peticion rechazada: modelo o parametros no validos)"
+        elif status == 401:
             base += " (revisa AI_API_KEY)"
         elif status == 403:
             base += " (la key no tiene permiso para ese modelo)"
@@ -181,4 +193,6 @@ class AIClient:
             base += " (sin cuota o demasiadas peticiones)"
         elif status == 422:
             base += " (parametros rechazados por el proveedor)"
-        return f"{base}: {detalle}" if detalle and status != 404 else base
+
+        detalle = detalle.strip().replace("\n", " ")[:300]
+        return f"{base}: {detalle}" if detalle else base
